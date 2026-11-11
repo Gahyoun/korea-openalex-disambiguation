@@ -95,5 +95,50 @@ class CorroborationTests(unittest.TestCase):
                          {"W5": "uncorroborated", "W6": "uncorroborated", "W7": "uncorroborated"})
 
 
+class CareerConflictTests(unittest.TestCase):
+    """During the PhD at one university, a paper from another university under the same name is a
+    namesake's; co-located institutes, the same institution family, moves and real collaborations
+    are not."""
+
+    def test_conflict(self):
+        from koad.release_rules import career_conflict
+        career = [dict(stage='doctoral', institution='Hanbit University', start_year=2011, end_year=2016, is_estimated=True),
+                  dict(stage='postdoc', institution='Northfield Institute for Evolutionary Biology', start_year=2017, end_year=2021),
+                  dict(stage='faculty', institution='Dasol University', start_year=2022, end_year=2026)]
+        meta = {'I-phd': {'type': 'education', 'lineage': ['I-phd']}, 'I-fac': {'type': 'education', 'lineage': ['I-fac']},
+                'I-u1': {'type': 'education', 'lineage': ['I-u1']}, 'I-u2': {'type': 'education', 'lineage': ['I-u2']},
+                'I-ifs': {'type': 'facility', 'lineage': ['I-ifs']}, 'I-phdmed': {'type': 'healthcare', 'lineage': ['I-phdmed', 'I-phd']},
+                'I-hosp': {'type': 'healthcare', 'lineage': ['I-hosp']}}
+        sp = 'Statistical and Nonlinear Physics'
+
+        def w(i, y, inst, iid, co=(), sub=sp):
+            return dict(id=i, year=y, institutions=[inst], institution_ids=[iid], coauthors=list(co), subfield=sub)
+        works = [w('A1', 2013, 'Hanbit University', 'I-phd', ['A-c1', 'A-c8']),
+                 w('A2', 2014, 'Hanbit University', 'I-phd', ['A-c1']),
+                 w('A3', 2023, 'Dasol University', 'I-fac', ['A-c1', 'A-c6']),
+                 w('N1', 2015, 'Haneul National University', 'I-u1', [], 'Food Science'),   # PhD years, other university
+                 w('K10', 2014, 'Gaon National University', 'I-u2', ['A-x']),                # PhD years, same subfield
+                 w('N2', 2024, 'Gaon National University', 'I-u2', ['A-x']),                 # faculty years, no shared coauthor
+                 w('N3', 2014, 'Example General Hospital', 'I-hosp', ['A-c1'], 'Oncology'),           # one shared, other subfield
+                 w('K1', 2014, 'Institute for Fundamental Science', 'I-ifs'),                          # co-located institute
+                 w('K2', 2014, 'Hanbit University School of Medicine', 'I-phdmed'),      # same lineage
+                 w('K3', 2016, 'Gaon National University', 'I-u2'),                           # boundary year (PhD end)
+                 w('K7', 2012, 'Gaon National University', 'I-u2'),                           # 2nd year of the PhD
+                 w('K8', 2023, 'Gaon National University', 'I-u2'),                           # 2nd faculty year (publication lag)
+                 w('K9', 2025, 'Gaon National University', 'I-u2'),                           # year before a faculty move
+                 w('K4', 2014, 'Gaon National University', 'I-u2', ['A-c1', 'A-c8']),      # two shared coauthors
+                 w('K5', 2019, 'Gaon National University', 'I-u2'),                           # postdoc years: not whereabouts
+                 w('K6', 2014, 'Gaon National University', 'I-u2', ['A-c1'])]               # one shared, same subfield
+        self.assertEqual(career_conflict(works, career, 'physics', meta),
+                         {'N1': 'career_conflict', 'N2': 'career_conflict', 'N3': 'career_conflict'})
+
+    def test_core_names(self):
+        from koad.release_rules import same_institution
+        self.assertTrue(same_institution('New York at Stony Brook', 'Stony Brook University'))
+        self.assertTrue(same_institution('Stanford Medicine', 'Stanford University'))
+        self.assertFalse(same_institution('Seoul National University', 'University of Seoul'))
+        self.assertFalse(same_institution('Kunsan National University', 'Ulsan National Institute of Science and Technology'))
+
+
 if __name__ == "__main__":
     unittest.main()
