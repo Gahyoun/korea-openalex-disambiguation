@@ -88,17 +88,33 @@ def name_signatures(raw: str | None) -> set:
     return out
 
 
+def _is_initials(token: str, all_caps: bool) -> bool:
+    """'G', 'G.' and, in a mixed-case name, 'GD' are initials; 'Ha' or 'Na' are syllables.
+    Korean given names are often two-letter syllables ('Ha Na Kim'), which a length test
+    would read as initials and match to 'Hyun Nam Kim'."""
+    letters = re.sub(r"[^A-Za-z]", "", token)
+    if len(letters) == 1:
+        return True
+    return not all_caps and 2 <= len(letters) <= 3 and letters.isupper()
+
+
 def name_matches(raw: str | None, published_signatures: set) -> bool:
     """Full-name match, or an initials-only name whose initials match (no initials-only match
-    for a written-out given name: 'Gilsu Hong' never matches 'Gil-Dong Hong')."""
+    for a written-out given name: 'Gilsu Hong' never matches 'Gil-Dong Hong', and neither does
+    'Ha Na Kim' match 'Hyun Nam Kim')."""
     mine = name_signatures(raw)
     if not mine or not published_signatures:
         return False
     if {s for s in mine if s[0] == "full"} & published_signatures:
         return True
     toks = [t for t in re.split(r"[\s,.]+", (raw or "").replace("-", " ")) if t]
-    initials_only = sum(len(re.sub(r"[^A-Za-z]", "", t)) <= 2 for t in toks) >= len(toks) - 1
-    return initials_only and bool({s for s in mine if s[0] == "init"} & published_signatures)
+    letters = "".join(re.sub(r"[^A-Za-z]", "", t) for t in toks)
+    all_caps = letters.isupper()
+    if sum(_is_initials(t, all_caps) for t in toks) < len(toks) - 1:
+        return False
+    # 'GD Hong' -> 'G D Hong', so its initials signature is 'gdhong', not 'ghong'
+    spelled = " ".join(" ".join(t) if _is_initials(t, all_caps) else t for t in toks)
+    return bool({s for s in name_signatures(spelled) if s[0] == "init"} & published_signatures)
 
 
 def allowed_fields(anchored_fields: Counter, subject_field="Physics and Astronomy", share=0.15, minimum=2) -> set:
@@ -179,8 +195,8 @@ WHEREABOUTS = {'doctoral', 'faculty'}
 def career_conflict(works, career, subject=None, inst_meta=None, min_anchors=MIN_ANCHORS):
     """A contradicting affirmation from the career: while the researcher is known to be at an
     institution (a doctoral or faculty segment), a published work whose authorship names only
-    OTHER universities or hospitals is a namesake's (e.g. a physicist's PhD years at one
-    university and a food-science paper from another university under the same name).
+    OTHER universities or hospitals is a namesake's (e.g. a doctoral period at one university and
+    an unrelated-field paper from another university under the same name).
     works: [{'id', 'year', 'institutions': [names], 'institution_ids': [I…], 'coauthors', 'subfield'}]
     career: [{'stage', 'institution', 'start_year', 'end_year'}] (public career segments)
     inst_meta: {I…: {'type', 'lineage': [I…]}} from OpenAlex institutions.

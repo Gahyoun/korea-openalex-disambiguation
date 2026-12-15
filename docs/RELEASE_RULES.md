@@ -95,7 +95,9 @@ home domain: 물리·수학 = Physical Sciences, 화학 = Physical + Life Scienc
 1. authorship 기관이 경력 기관이고 출판연도가 그 경력 구간 ±1년 안
 2. field가 `allowed_fields()`에 속함: 기준 논문의 15% 이상(2편 이상)을 차지하는 field + 전공 field
 3. 저자 표기가 기존 공개 논문의 표기와 일치(`name_matches()`): 전체 이름 일치, 또는 이니셜만 쓴
-   표기의 이니셜 일치. 'Gilsu Hong'은 'Gil-Dong Hong'과 일치하지 않습니다
+   표기의 이니셜 일치. 'Gilsu Hong'은 'Gil-Dong Hong'과 일치하지 않습니다. 이니셜은 한 글자('G.')이거나
+   대소문자가 섞인 이름의 2–3자 대문자 묶음('GD', 낱자로 풀어 비교)뿐입니다. 'Ha Na Kim'의 'Ha'·'Na'는
+   음절이므로 'Hyun Nam Kim'과 일치하지 않습니다
 4. 학술지 유형(article·review·letter·editorial)
 
 **보정 근거.** 206명·406개 ID·후보 29,130편 중 기관×시기 일치 740편 → field 조건으로 561편(대형

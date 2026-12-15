@@ -21,7 +21,9 @@
 - 결과: `decision`, `confidence`, `recommended_action`, `score`
 - 기준점: `debut_year`, `is_seed`
 - 증거: `core_coauthor_connected`, `institution_connected`, `department_compatible`, `topic_similarity`, `semantic_families`, `semantic_bridge_connected`, `graph_path_connected`, `orcid_exact`, `orcid_only`
-- 감사: `prior_decision`, `reasons`
+- 감사: `prior_decision`, `reasons` (예: `single_coauthor_cross_field_discounted`, `path_only_via_single_cross_field_coauthor`)
+
+`run_manifest.json`의 `professor_token_scheme`은 `hmac-sha256`(`KOAD_TOKEN_KEY` 사용) 또는 `sha256-unkeyed`입니다.
 
 `decision`은 `true_paper|namesake_paper`, `recommended_action`은 `keep|drop|review`입니다.
 

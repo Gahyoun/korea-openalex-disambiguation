@@ -14,7 +14,7 @@ from typing import Any, Iterable
 from . import __version__
 from .model import (
     Decision, Work, anonymized_token, centroid, cosine, semantic_families_for_work,
-    stable_json, tfidf_vectors,
+    stable_json, tfidf_vectors, token_scheme,
 )
 
 
@@ -78,30 +78,48 @@ def _subject_compatible(subject: str, field_name: str | None, config: dict[str, 
     return (field_name or "").casefold() in {value.casefold() for value in allowed}
 
 
+DEPARTMENT_PATTERNS = {
+    "physics": ("physics", "physical science", "물리"),
+    "mathematics": ("mathemat", "statistics", "수학", "통계"),
+    "chemistry": ("chem", "molecular science", "화학"),
+    "biology": (
+        "bio", "life science", "ecolog", "genetic", "microbiolog", "botan",
+        "zoolog", "agricultur", "medicine", "pharmacy", "생명", "생물", "의학",
+    ),
+}
+# Conflicts are whole words: a substring test reads "Lawrence Berkeley National Laboratory"
+# as a law school and "Key Laboratory of X (Ministry of Education)" as an education department.
+DEPARTMENT_CONFLICT_RE = re.compile(
+    r"\b(accounting|architecture|business|civil engineering|construction|economics|"
+    r"education|electrical engineering|law|mechanical engineering|nursing)\b"
+)
+DEPARTMENT_CONFLICT_KO = ("경영", "건설", "건축", "경제", "교육", "기계공", "법학", "토목")
+# Funders and government bodies named inside lab names, not departments.
+DEPARTMENT_NON_UNITS_RE = re.compile(r"ministry of education|교육부|교육과학기술부")
+
+
 def _department_compatible(subject: str, unit_labels: set[str]) -> bool | None:
-    labels = " ".join(unit_labels).casefold().strip()
+    labels = [label.casefold().strip() for label in unit_labels if label and label.strip()]
     if not labels:
         return None
-    patterns = {
-        "physics": ("physics", "physical science", "물리"),
-        "mathematics": ("mathemat", "statistics", "수학", "통계"),
-        "chemistry": ("chem", "molecular science", "화학"),
-        "biology": (
-            "bio", "life science", "ecolog", "genetic", "microbiolog", "botan",
-            "zoolog", "agricultur", "medicine", "pharmacy", "생명", "생물", "의학",
-        ),
-    }
-    if any(pattern in labels for pattern in patterns.get(subject, ())):
+    if any(pattern in label for label in labels for pattern in DEPARTMENT_PATTERNS.get(subject, ())):
         return True
-    explicit_conflicts = (
-        "accounting", "architecture", "business", "civil engineering",
-        "construction", "economics", "education", "electrical engineering",
-        "law", "mechanical engineering", "nursing", "경영", "건설", "건축",
-        "경제", "교육", "기계공", "법학", "토목",
-    )
-    if any(pattern in labels for pattern in explicit_conflicts):
-        return False
+    for label in labels:
+        label = DEPARTMENT_NON_UNITS_RE.sub(" ", label)
+        if DEPARTMENT_CONFLICT_RE.search(label) or any(p in label for p in DEPARTMENT_CONFLICT_KO):
+            return False
     return None
+
+
+def _field_conflict(subject: str, work: Work, config: dict[str, Any]) -> bool:
+    """The department contradicts the subject, or (no department) the field is not allowed, or
+    the title carries an obviously unrelated phrase."""
+    department = _department_compatible(subject, work.unit_labels)
+    return (
+        department is False
+        or (department is None and not _subject_compatible(subject, work.field_name, config))
+        or _obvious_title_conflict(work.title, config)
+    )
 
 
 def _obvious_title_conflict(title: str | None, config: dict[str, Any]) -> bool:
@@ -177,10 +195,19 @@ def choose_seeds(
 
 def graph_reachable(
     works: list[Work], vectors: list[dict[str, float]], seeds: set[int],
-    subject: str, config: dict[str, Any]
+    subject: str, config: dict[str, Any], strict: bool = True,
 ) -> set[int]:
+    """Works reachable from the seeds.
+
+    strict: a single shared coauthor ID is not an edge from a subject-compatible work into a
+    subject-conflicting, topically far work. OpenAlex merges common-name coauthor IDs, so one
+    shared ID is how a namesake's cluster attaches to the researcher's (docs/RELEASE_RULES.md,
+    rule 1). Two shared coauthors, or a topic, institution or semantic edge, still connect.
+    """
     if not seeds:
         return set()
+    far = float(config["topic_similarity_far"])
+    conflicts = [_field_conflict(subject, work, config) for work in works]
     maximum = int(config["max_shared_entity_component"])
     coauthor_index = _index_sets(works, "coauthors", maximum)
     institution_index = _index_sets(works, "institutions", maximum)
@@ -214,7 +241,14 @@ def graph_reachable(
             neighbors.update(family_index.get(family_name, ()))
         for other in neighbors - reached:
             candidate = works[other]
-            shared_coauthor = bool(work.coauthors & candidate.coauthors)
+            similarity = cosine(vectors[current], vectors[other])
+            shared_coauthors = work.coauthors & candidate.coauthors
+            shared_coauthor = bool(shared_coauthors)
+            if (
+                strict and len(shared_coauthors) == 1 and similarity < far
+                and conflicts[other] and not conflicts[current]
+            ):
+                shared_coauthor = False
             shared_institution = bool(work.institutions & candidate.institutions)
             if shared_institution:
                 work_department = _department_compatible(subject, work.unit_labels)
@@ -235,7 +269,6 @@ def graph_reachable(
                 if work.publication_year is not None and candidate.publication_year is not None
                 else 999
             )
-            similarity = cosine(vectors[current], vectors[other])
             topic_edge = (
                 work.topic_id is not None
                 and work.topic_id == candidate.topic_id
@@ -283,6 +316,10 @@ def classify_professor(
     )
     root_centroid = centroid(vectors[index] for index in seeds)
     reached = graph_reachable(works, vectors, seeds, professor["subject"], config)
+    # reachable only through a discounted single-coauthor link: neither a path nor isolation
+    weakly_reached = graph_reachable(
+        works, vectors, seeds, professor["subject"], config, strict=False
+    ) - reached
     core_coauthors = set().union(*(works[index].coauthors for index in seeds)) if seeds else set()
     root_families = set().union(*(
         semantic_families_for_work(works[index], config) for index in seeds
@@ -295,7 +332,8 @@ def classify_professor(
 
     for index, work in enumerate(works):
         is_seed = index in seeds
-        core_connected = bool(work.coauthors & core_coauthors) or is_seed
+        core_shared = len(work.coauthors & core_coauthors)
+        core_connected = core_shared > 0 or is_seed
         department_compatible = _department_compatible(professor["subject"], work.unit_labels)
         institution_raw_match = bool(work.institutions & known_institutions) or any(
             work.anchor_flags.get(key, False)
@@ -318,8 +356,18 @@ def classify_professor(
         topic_far = topic_similarity < float(config["topic_similarity_far"])
         path_connected = index in reached
         orcid_exact = bool(work.anchor_flags.get("orcid_exact"))
-        independent_positive = sum((core_connected, institution_connected, topic_connected, path_connected))
-        orcid_only = orcid_exact and independent_positive == 0
+        verified_seed = seed_source == "doctoral_institution"
+        strong_field_conflict = _field_conflict(professor["subject"], work, config)
+        # One shared coauthor ID into another field with a far topic is the signature of a
+        # merged common-name coauthor ID, not of collaboration: it may not keep the work, and
+        # being so close to the researcher it may not auto-drop it either (review).
+        core_discounted = (
+            not is_seed and core_shared == 1 and not institution_connected
+            and topic_far and strong_field_conflict
+        )
+        if core_discounted:
+            core_connected = False
+        weak_path = index in weakly_reached
         before_window = (
             doctoral_start is not None
             and work.publication_year is not None
@@ -334,13 +382,8 @@ def classify_professor(
         negative_signature = (
             not core_connected and not institution_connected and topic_far and not path_connected
         )
-        field_compatible = _subject_compatible(
-            professor["subject"], work.field_name, config
-        )
-        verified_seed = seed_source == "doctoral_institution"
-        strong_field_conflict = department_compatible is False or (
-            department_compatible is None and not field_compatible
-        ) or _obvious_title_conflict(work.title, config)
+        independent_positive = sum((core_connected, institution_connected, topic_connected, path_connected))
+        orcid_only = orcid_exact and independent_positive == 0
         reasons: list[str] = []
         score = 0
         if is_seed:
@@ -369,6 +412,10 @@ def classify_professor(
             score += 3; reasons.append("verified_cluster_path:+3")
         else:
             reasons.append("no_verified_cluster_path:-3")
+        if core_discounted:
+            reasons.append("single_coauthor_cross_field_discounted")
+        if weak_path:
+            reasons.append("path_only_via_single_cross_field_coauthor")
         if orcid_exact:
             score += 1; reasons.append("orcid_exact_nonabsolute:+1")
         if orcid_only:
@@ -382,11 +429,16 @@ def classify_professor(
         elif before_debut_unlinked:
             score -= 10; reasons.append("before_verified_debut_without_path:-10")
 
-        if before_window or (before_debut_unlinked and verified_seed):
+        if before_window or (
+            before_debut_unlinked and verified_seed and not core_discounted and not weak_path
+        ):
             decision, confidence = "namesake_paper", "high"
         elif is_seed:
             decision, confidence = "true_paper", "high"
-        elif negative_signature and verified_seed and strong_field_conflict:
+        elif (
+            negative_signature and verified_seed and strong_field_conflict
+            and not core_discounted and not weak_path
+        ):
             decision, confidence = "namesake_paper", "high"
         elif path_connected and (core_connected or institution_connected):
             decision, confidence = "true_paper", "high"
@@ -637,6 +689,7 @@ def run_classification(
             "openalex_id": normalized_openalex_id,
         },
         "privacy": "Outputs are private; Git ignores outputs/. External adjudicators receive anonymized evidence only.",
+        "professor_token_scheme": token_scheme(),
     }
     writer = OutputWriter(output_dir, manifest)
     totals: Counter[str] = Counter()

@@ -23,11 +23,23 @@
 3. **주제 거리**: 제목, OpenAlex topic/subfield/field/domain으로 만든 sparse TF-IDF 벡터와 seed centroid의 cosine similarity.
 4. **논문군 경로**: 공저자, 분야가 맞는 기관, 동일 topic+시간 근접, 매우 높은 텍스트 유사도로 만든 그래프에서 seed에 도달하는가.
 
-TF-IDF는 실행할 때 해당 교수의 전체 논문 집합에서 결정적으로 계산합니다. 여기에 `network_science`, `mathematical_biology`, `discrete_networks` 의미 계열 토큰을 더하고, 가까운 연도 논문 사이의 의미 계열 edge를 허용합니다. 따라서 mutualistic/fungal/ecosystem network가 앞선 통계물리·네트워크 논문군으로 이어질 수 있지만, 단지 제목에 network가 있다는 이유만으로 무선센서·SNS 논문을 연결하지는 않습니다. 외부 임베딩 API를 호출하지 않아 같은 입력·설정이면 같은 결과가 나옵니다.
+TF-IDF는 실행할 때 해당 교수의 전체 논문 집합에서 결정적으로 계산합니다. 여기에 `network_science`, `mathematical_biology`, `discrete_networks` 의미 계열 토큰을 더하고, 가까운 연도 논문 사이의 의미 계열 edge를 허용합니다. 따라서 mutualistic/fungal/ecosystem network가 앞선 통계물리·네트워크 논문군으로 이어질 수 있지만, 단지 제목에 network가 있다는 이유만으로 무선센서·SNS 논문을 연결하지는 않습니다. 의미 계열에는 primary·context 어간과 함께 `exclude` 어간을 둘 수 있으며, exclude 어간이 하나라도 있으면 그 계열에 넣지 않습니다. 기본 설정은 network 계열에 wireless·sensor·routing·cellular 등 통신 어간을 둡니다. 이것이 없으면 "large-scale wireless sensor networks"가 primary(network)와 context(scale)를 모두 만족해 연결 증거 두 개(의미 다리·graph 경로)를 얻고 자동 keep됩니다. 외부 임베딩 API를 호출하지 않아 같은 입력·설정이면 같은 결과가 나옵니다.
+
+### 3.1 공저자 ID 하나만 공유하는 타 분야 논문
+
+OpenAlex는 흔한 이름의 공저자 ID도 합칩니다. 그러면 동명이인의 논문 하나가 합쳐진 공저자 ID 하나로 seed에 붙고, 그 논문의 공저자를 따라 동명이인의 논문군 전체가 graph 경로를 얻습니다. 공개 릴리스 보정(규칙 1, 공개 논문 255,856편)에서도 공저자 1명 공유 + 분야 불일치 논문은 대부분 동명이인이었습니다. 그래서 다음과 같이 처리합니다.
+
+- **핵심 공저자 할인:** seed와 공유한 공저자가 정확히 1명이고, 기관 연결이 없고, 주제가 멀고(`topic_similarity_far` 미만), 학과·분야가 충돌하면 `core_coauthor_connected`를 인정하지 않습니다(`single_coauthor_cross_field_discounted`).
+- **graph 간선 제한:** 분야가 맞는 논문에서 분야가 충돌하고 주제가 먼 논문으로 가는 간선은 공유 공저자가 1명뿐이면 만들지 않습니다. 공저자 2명 이상, 기관·topic·의미 계열 간선은 그대로입니다.
+- **자동 삭제 금지:** 할인된 논문과, 할인된 간선을 통해서만 닿는 논문(`path_only_via_single_cross_field_coauthor`)은 연결이 약하지만 0은 아니므로 high namesake로 자동 삭제하지 않고 review로 보냅니다.
+
+즉 이 규칙은 잘못된 자동 keep을 review로 바꿀 뿐 새로운 자동 keep이나 drop을 만들지 않습니다. 합성 데이터 차분 시험(42,000여 편)에서도 이 규칙만 켰을 때 바뀐 판정은 keep→review뿐이었습니다.
 
 ## 4. 전공 간 거리 처리
 
 분야 허용 목록은 `config/default.json`에 둡니다. 물리의 수학·컴퓨터과학, 수학의 물리·컴퓨터과학, 화학의 재료·생화학, 생물의 의학·환경·화학 등 자연스러운 확장은 허용합니다.
+
+학과 충돌어(law, education, economics 등)는 단어 경계로 비교합니다. 부분 문자열로 비교하면 "Lawrence Berkeley National Laboratory"가 법학, "Key Laboratory of X (Ministry of Education)"·"교육부"가 교육학으로 읽혀 물리 논문이 학과 충돌로 자동 삭제됩니다. Ministry of Education·교육부·교육과학기술부는 학과가 아니라 지원 기관명이므로 비교 전에 지웁니다.
 
 단순 분야 이름만으로 삭제하지는 않습니다. 네트워크과학에서 건축/건설 논문처럼 주제도 멀고, 핵심 공저자도 없고, 기관·학과도 연결되지 않으며, seed graph 경로도 없을 때 강한 동명이인 신호가 됩니다. `construction site`, `architectural design`, 법학·부동산 관련 소수의 명백한 문구는 설정 파일에 공개해 두며, 이 문구만으로 삭제하지 않고 네 연결 증거가 모두 없을 때에만 강한 충돌 근거로 씁니다. 반대로 이산수학↔네트워크과학, 생태계 동역학 모델링↔수리생물학은 주제 또는 graph 연결이 있어 보존될 수 있습니다.
 
@@ -61,7 +73,9 @@ ORCID exact는 `+1` 보조 점수일 뿐입니다. 공저자·기관·주제·gr
 
 ## 8. 2차 CLI 판정
 
-1차 review만 외부 CLI로 보낼 수 있습니다. payload에는 실명과 ORCID를 넣지 않고 교수 해시 토큰, 분야, 박사기간, 검증 seed 제목, 후보 제목·topic, 네 가지 증거와 1차 이유를 담습니다.
+1차 review만 외부 CLI로 보낼 수 있습니다. prompt에는 실명·ORCID·OpenAlex work ID·교수 토큰을 넣지 않고 분야, 박사기간, 검증 seed 제목, 후보 제목·topic, 네 가지 증거와 1차 이유만 담습니다. work ID는 OpenAlex에서 바로 저자 명단으로 이어지고 토큰은 여러 prompt를 한 사람으로 묶으므로, 둘은 응답을 로컬에 기록하는 데만 씁니다. 다만 논문 제목은 검색으로 저자를 찾을 수 있으므로 prompt가 완전한 익명은 아닙니다.
+
+교수 토큰은 `KOAD_TOKEN_KEY` 환경변수가 있으면 HMAC-SHA256, 없으면 이전과 같은 키 없는 SHA-256입니다. 키 없는 토큰은 `professor_uid` 형식을 아는 사람이 후보 uid를 해시해 역산할 수 있습니다. 어떤 방식이 쓰였는지는 manifest의 `professor_token_scheme`에 남고, 키 자체는 어디에도 기록하지 않습니다. 같은 실행의 stage 1·2·overlay는 같은 키를 써야 합니다.
 
 - 단일 provider: `high`만 review 해소에 사용하고 최종 confidence는 `medium`으로 제한합니다.
 - 복수 provider: 다수결을 사용합니다. 다수 판단이 모두 medium 이상이면 최종 `high`가 될 수 있습니다.

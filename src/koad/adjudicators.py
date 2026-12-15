@@ -108,7 +108,13 @@ PROVIDERS = {
 }
 
 
+# Keys used only to file the answer locally. A work ID resolves to the full author list in
+# OpenAlex and a token is linkable across prompts, so neither is sent to a provider.
+LOCAL_ONLY_KEYS = ("work_id", "professor_token")
+
+
 def prompt_for(payload: dict[str, Any]) -> str:
+    payload = {key: value for key, value in payload.items() if key not in LOCAL_ONLY_KEYS}
     return (
         "You are adjudicating whether a candidate publication belongs to the same researcher as "
         "a verified doctoral-debut cluster. Use only the supplied evidence. ORCID alone is not "
