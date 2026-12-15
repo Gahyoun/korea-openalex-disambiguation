@@ -124,19 +124,39 @@ def allowed_fields(anchored_fields: Counter, subject_field="Physics and Astronom
     return {subject_field} | {f for f, n in anchored_fields.items() if f and total and n / total >= share and n >= minimum}
 
 
+def authorship_department(authorship, year, history, lineage):
+    """Department-lineage evidence of an OpenAlex authorship (koad.department_history):
+    True when its raw affiliation names the researcher's department under the name it had that
+    year, False when it names an official department of another broad field of the same school,
+    else None."""
+    from .department_history import department_evidence, department_segments
+    if history is None or lineage is None:
+        return None
+    institutions = [i.get("display_name") for i in authorship.get("institutions") or [] if i.get("display_name")]
+    labels = [seg for raw in authorship.get("raw_affiliation_strings") or [] for seg in department_segments(raw)]
+    return department_evidence(history, lineage, institutions, labels, year)[0]
+
+
 def accept_candidate(work, authorship, career_segments, fields_ok, published_signatures,
-                     types=("article", "review", "letter", "editorial")) -> bool:
+                     types=("article", "review", "letter", "editorial"), history=None, lineage=None) -> bool:
     """A work found under an extra author ID is the researcher's when ALL hold:
     the authorship institution is a career institution and the year lies within that segment
     (+-1 year); the work's field is allowed; the author name matches the published works;
-    the type is a journal type. career_segments: [(institution name, start_year, end_year)]."""
+    the type is a journal type. career_segments: [(institution name, start_year, end_year)].
+
+    With the department lineage (history, lineage from koad.department_history), the raw
+    affiliation's department decides the field condition: the researcher's own department at
+    that time replaces it (interdisciplinary works of split profiles are merged), and another
+    broad field's department of the same school rejects the work (a namesake on campus)."""
     year = work.get("publication_year")
     inst = {norm_institution(i.get("display_name")) for i in authorship.get("institutions") or []}
     anchored = any(i == norm_institution(n) and year and s - 1 <= year <= (e or 9999) + 1
                    for i in inst for n, s, e in career_segments if s)
     field = ((work.get("primary_topic") or {}).get("field") or {}).get("display_name")
     raw = authorship.get("raw_author_name") or (authorship.get("author") or {}).get("display_name")
-    return bool(anchored and field in fields_ok and work.get("type") in types and name_matches(raw, published_signatures))
+    department = authorship_department(authorship, year, history, lineage)
+    subject_ok = department is True or (department is None and field in fields_ok)
+    return bool(anchored and subject_ok and work.get("type") in types and name_matches(raw, published_signatures))
 
 
 # --------------------------------------------------------------------------- rule 3: require_corroboration

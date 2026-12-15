@@ -148,6 +148,10 @@ class Work:
     institutions: set[str] = field(default_factory=set)
     institution_names: set[str] = field(default_factory=set)
     unit_labels: set[str] = field(default_factory=set)
+    # set by the department-lineage pass: True (lineage match), False (another broad field's
+    # official department at the same school and time), None (no evidence)
+    department_lineage: bool | None = None
+    department_lineage_names: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -178,6 +182,7 @@ class Decision:
     orcid_only: bool
     prior_decision: str
     reasons: list[str]
+    department_lineage: bool | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -31,6 +31,12 @@ def main() -> None:
         "--with-works-only", action="store_true",
         help="When sampling with --limit, skip roster rows without publication evidence",
     )
+    classify.add_argument(
+        "--department-history", type=Path,
+        help="Checkout or build output of korea-university-department-evolution "
+             "(alluvial/, alluvial-en/): anchors each researcher's department in the official "
+             "lineage of Korean universities and uses it as identity evidence",
+    )
 
     provider_status = subparsers.add_parser("providers", help="Show optional stage-2 CLI availability")
 
@@ -64,6 +70,7 @@ def main() -> None:
             args.db, args.output, args.config, args.professor_uid, args.openalex_id,
             args.limit,
             args.with_works_only,
+            args.department_history,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "providers":

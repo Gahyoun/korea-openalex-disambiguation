@@ -100,6 +100,9 @@ home domain: 물리·수학 = Physical Sciences, 화학 = Physical + Life Scienc
    음절이므로 'Hyun Nam Kim'과 일치하지 않습니다
 4. 학술지 유형(article·review·letter·editorial)
 
+학과 계보(`history`, `lineage`, [METHODOLOGY §4.1](METHODOLOGY.md))를 주면 raw affiliation의 학과가 조건 2를 대신합니다.
+그 시기 본인 학과(개명 전후 이름 포함)면 분야와 관계없이 인정하고, 같은 학교 다른 대계열 학과면 거부합니다.
+
 **보정 근거.** 206명·406개 ID·후보 29,130편 중 기관×시기 일치 740편 → field 조건으로 561편(대형
 의대가 있는 대학에서 같은 시기 의학·생명 동명이인 179편 제외) → 이름 조건으로 516편(한 ID에 서로 다른
 두 사람 등 74편 제외) → 공개 선정 규칙 적용 후 487편 추가.

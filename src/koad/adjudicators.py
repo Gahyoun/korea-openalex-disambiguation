@@ -173,6 +173,10 @@ def review_payloads(database: sqlite3.Connection) -> Iterable[dict[str, Any]]:
                 "graph_path_connected": bool(row["graph_path_connected"]),
                 "orcid_exact_nonabsolute": bool(row["orcid_exact"]),
                 "orcid_only": bool(row["orcid_only"]),
+                "department_lineage": (
+                    None if "department_lineage" not in row.keys() or row["department_lineage"] is None
+                    else bool(row["department_lineage"])
+                ),
                 "stage1_decision": row["decision"],
                 "stage1_confidence": row["confidence"],
                 "stage1_reasons": json.loads(row["reasons_json"]),
