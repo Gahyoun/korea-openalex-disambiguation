@@ -53,6 +53,17 @@ koad classify --db /path/to/input.sqlite --output outputs/sample \
 
 결과는 `true_papers.jsonl`, `namesake_papers.jsonl`, `review_queue.jsonl`, `professor_identity_summary.jsonl`, `identity_decisions.sqlite`로 나뉩니다. 설정과 입력 DB SHA-256은 `run_manifest.json`에 기록됩니다.
 
+### 학과 계보 연동 (국내 대학)
+
+[korea-university-department-evolution](https://github.com/Gahyoun/korea-university-department-evolution)의 대학알리미 학과 계보(2014–2026)를 쓰면, 학과가 그때 무슨 이름이었는지를 근거로 교내 동명이인을 제외하고 개명된 본인 학과의 논문을 보존합니다.
+
+```bash
+git clone --depth 1 https://github.com/Gahyoun/korea-university-department-evolution ../dept
+koad classify --db /path/to/input.sqlite --output outputs/run-2026 --department-history ../dept
+```
+
+규칙은 [docs/METHODOLOGY.md §4.1](docs/METHODOLOGY.md)을 참고하세요.
+
 ## 2차 선택 판별
 
 설치/로그인 상태 확인:
@@ -71,7 +82,7 @@ koad adjudicate \
   --limit 10 --dry-run
 ```
 
-실제 판정에서는 `--dry-run`을 제거합니다. `--provider`는 `claude`, `gemini`, `antigravity` 중 하나입니다. 이름·ORCID는 외부 CLI에 보내지 않고, 해시 처리된 교수 토큰·논문 메타데이터·판정 증거만 전달합니다.
+실제 판정에서는 `--dry-run`을 제거합니다. `--provider`는 `claude`, `gemini`, `antigravity` 중 하나입니다. 이름·ORCID·OpenAlex work ID·교수 토큰은 외부 CLI에 보내지 않고, 논문 메타데이터와 판정 증거만 전달합니다. 교수 토큰을 역산할 수 없게 하려면 1차 판정 전에 비밀 키를 설정합니다: `export KOAD_TOKEN_KEY=…`(키는 저장소에 두지 않습니다).
 
 CLI 옵션은 각 공식 문서를 기준으로 구현했습니다: [Claude Code CLI](https://code.claude.com/docs/en/cli-usage), [Gemini CLI headless mode](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md), [Antigravity headless mode](https://antigravity.google/docs/cli/headless/).
 

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
 import unittest
+from pathlib import Path
 
 from koad.engine import (
-    classify_professor, normalize_openalex_author_id, openalex_author_ids,
+    _department_compatible, classify_professor, normalize_openalex_author_id, openalex_author_ids,
 )
 from koad.model import Work
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 CONFIG = {
@@ -157,6 +161,61 @@ class IdentityClassifierTests(unittest.TestCase):
         decisions, summary = self.classify([self.seed(), law], phd_unit=None)
         self.assertNotEqual(summary["seed_source"], "doctoral_institution")
         self.assertEqual(decisions["law"].recommended_action, "review")
+
+    def test_single_merged_coauthor_does_not_keep_cross_field_cluster(self):
+        """A common-name coauthor ID merged in OpenAlex links one namesake paper to the seed."""
+        food = dict(topic_id="food", topic_name="Food chemistry")
+        bridged = work("bridged", 2014, "Antioxidant activity of fermented soybean paste",
+                       "Agricultural and Biological Sciences", coauthors={"C1", "F1"}, **food)
+        beyond = work("beyond", 2015, "Microbial diversity in fermented soybean products",
+                      "Agricultural and Biological Sciences", coauthors={"F1"}, **food)
+        decisions, _ = self.classify([self.seed(), bridged, beyond])
+        self.assertFalse(decisions["bridged"].core_coauthor_connected)
+        self.assertIn("single_coauthor_cross_field_discounted", decisions["bridged"].reasons)
+        self.assertFalse(decisions["beyond"].graph_path_connected)
+        self.assertIn("path_only_via_single_cross_field_coauthor", decisions["beyond"].reasons)
+        # neither kept nor auto-dropped: one shared coauthor is too close to call
+        self.assertEqual(decisions["bridged"].recommended_action, "review")
+        self.assertEqual(decisions["beyond"].recommended_action, "review")
+
+    def test_two_shared_coauthors_still_connect_cross_field_work(self):
+        seed = self.seed()
+        seed.coauthors = {"C1", "C2"}
+        biology = work("biology", 2014, "Antioxidant activity of fermented soybean paste",
+                       "Agricultural and Biological Sciences", topic_id="food",
+                       topic_name="Food chemistry", coauthors={"C1", "C2"})
+        decisions, _ = self.classify([seed, biology])
+        self.assertTrue(decisions["biology"].core_coauthor_connected)
+        self.assertEqual(decisions["biology"].recommended_action, "keep")
+
+    def test_lawrence_laboratory_is_not_a_law_department(self):
+        config = {**CONFIG, "subject_fields": {"physics": [*CONFIG["subject_fields"]["physics"], "materials science"]}}
+        lab = work("lab", 2015, "Ultrafast spectroscopy of layered perovskites", "Materials Science",
+                   topic_id="perovskite", topic_name="Perovskite optics",
+                   units={"Lawrence Berkeley National Laboratory"})
+        professor = {"professor_uid": "prof:test", "name": "테스트", "subject": "physics",
+                     "openalex_id": "A1", "phd_year": 2010}
+        decisions, _ = classify_professor(professor, [self.seed(), lab], "kaist", {"current"}, config)
+        self.assertIsNone(decisions[1].department_compatible)
+        self.assertNotEqual(decisions[1].recommended_action, "drop")
+
+    def test_department_conflicts_are_whole_words(self):
+        self.assertIsNone(_department_compatible("physics", {"Lawrence Berkeley National Laboratory"}))
+        self.assertIsNone(_department_compatible("physics", {"Key Laboratory of Polymers (Ministry of Education)"}))
+        self.assertIsNone(_department_compatible("physics", {"교육부 지정 연구소"}))
+        self.assertFalse(_department_compatible("physics", {"School of Law"}))
+        self.assertFalse(_department_compatible("physics", {"법학전문대학원"}))
+        self.assertTrue(_department_compatible("physics", {"Department of Physics Education"}))
+
+    def test_wireless_sensor_network_is_not_a_network_science_bridge(self):
+        config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+        sensor = work("sensor", 2010, "Energy-efficient routing in large-scale wireless sensor networks",
+                      "Computer Science", topic_id="wsn", topic_name="Wireless sensor networks")
+        professor = {"professor_uid": "prof:test", "name": "테스트", "subject": "physics",
+                     "openalex_id": "A1", "phd_year": 2010}
+        decisions, _ = classify_professor(professor, [self.seed(), sensor], "kaist", {"current"}, config)
+        self.assertEqual(decisions[1].semantic_families, [])
+        self.assertNotEqual(decisions[1].recommended_action, "keep")
 
     def test_more_than_five_years_before_phd_is_a_hard_drop(self):
         old = work(

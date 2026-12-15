@@ -20,7 +20,8 @@
   "semantic_families": {
     "network_science": {
       "primary": ["network", "graph"],
-      "context": ["bipartite", "burst", "community", "complex", "core", "fungal", "hub", "interaction", "mesoscale", "modular", "mutualistic", "nested", "partition", "periphery", "renormal", "sample", "scale", "small", "statistical", "topolog"]
+      "context": ["bipartite", "burst", "community", "complex", "core", "fungal", "hub", "interaction", "mesoscale", "modular", "mutualistic", "nested", "partition", "periphery", "renormal", "sample", "scale", "small", "statistical", "topolog"],
+      "exclude": ["5g", "antenna", "cellular", "iot", "mimo", "routing", "sensor", "vehicular", "wireless"]
     },
     "mathematical_biology": {
       "primary": ["ecolog", "ecosystem", "epidemi", "fungal", "mutualistic", "population"],
@@ -28,7 +29,8 @@
     },
     "discrete_networks": {
       "primary": ["graph", "network"],
-      "context": ["algorithm", "bipartite", "combinator", "community", "discrete", "partition", "periphery", "spectral", "theorem", "topolog"]
+      "context": ["algorithm", "bipartite", "combinator", "community", "discrete", "partition", "periphery", "spectral", "theorem", "topolog"],
+      "exclude": ["5g", "antenna", "cellular", "iot", "mimo", "routing", "sensor", "vehicular", "wireless"]
     }
   },
   "subject_fields": {

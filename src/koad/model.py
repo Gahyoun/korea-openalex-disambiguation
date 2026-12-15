@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
+import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -21,7 +23,26 @@ def stable_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def anonymized_token(value: str) -> str:
+TOKEN_KEY_ENV = "KOAD_TOKEN_KEY"
+
+
+def token_scheme(key: str | None = None) -> str:
+    """Name of the professor-token scheme in effect (recorded in the run manifest)."""
+    key = os.environ.get(TOKEN_KEY_ENV) if key is None else key
+    return "hmac-sha256" if key else "sha256-unkeyed"
+
+
+def anonymized_token(value: str, key: str | None = None) -> str:
+    """Pseudonymous professor token.
+
+    With a secret key (argument or ``KOAD_TOKEN_KEY``) the token is an HMAC-SHA256, which
+    cannot be reversed by hashing guessed ``professor_uid`` values. Without a key it falls back
+    to the legacy unkeyed SHA-256, which anyone who can guess the uid pattern can reverse.
+    """
+    key = os.environ.get(TOKEN_KEY_ENV) if key is None else key
+    if key:
+        digest = hmac.new(key.encode("utf-8"), value.encode("utf-8"), hashlib.sha256)
+        return digest.hexdigest()[:16]
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
@@ -36,9 +57,12 @@ def semantic_families_for_work(work: "Work", config: dict[str, Any] | None) -> s
     def has_stem(stems: list[str]) -> bool:
         return any(token.startswith(stem.casefold()) for token in values for stem in stems)
 
+    # "exclude" stems veto a family: "large-scale wireless sensor networks" has a primary and a
+    # context stem of network science but belongs to telecommunications.
     return {
         name for name, rule in config.get("semantic_families", {}).items()
         if has_stem(rule.get("primary", [])) and has_stem(rule.get("context", []))
+        and not has_stem(rule.get("exclude", []))
     }
 
 
@@ -124,6 +148,10 @@ class Work:
     institutions: set[str] = field(default_factory=set)
     institution_names: set[str] = field(default_factory=set)
     unit_labels: set[str] = field(default_factory=set)
+    # set by the department-lineage pass: True (lineage match), False (another broad field's
+    # official department at the same school and time), None (no evidence)
+    department_lineage: bool | None = None
+    department_lineage_names: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -154,6 +182,7 @@ class Decision:
     orcid_only: bool
     prior_decision: str
     reasons: list[str]
+    department_lineage: bool | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

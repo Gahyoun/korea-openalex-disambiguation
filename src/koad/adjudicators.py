@@ -108,7 +108,13 @@ PROVIDERS = {
 }
 
 
+# Keys used only to file the answer locally. A work ID resolves to the full author list in
+# OpenAlex and a token is linkable across prompts, so neither is sent to a provider.
+LOCAL_ONLY_KEYS = ("work_id", "professor_token")
+
+
 def prompt_for(payload: dict[str, Any]) -> str:
+    payload = {key: value for key, value in payload.items() if key not in LOCAL_ONLY_KEYS}
     return (
         "You are adjudicating whether a candidate publication belongs to the same researcher as "
         "a verified doctoral-debut cluster. Use only the supplied evidence. ORCID alone is not "
@@ -167,6 +173,10 @@ def review_payloads(database: sqlite3.Connection) -> Iterable[dict[str, Any]]:
                 "graph_path_connected": bool(row["graph_path_connected"]),
                 "orcid_exact_nonabsolute": bool(row["orcid_exact"]),
                 "orcid_only": bool(row["orcid_only"]),
+                "department_lineage": (
+                    None if "department_lineage" not in row.keys() or row["department_lineage"] is None
+                    else bool(row["department_lineage"])
+                ),
                 "stage1_decision": row["decision"],
                 "stage1_confidence": row["confidence"],
                 "stage1_reasons": json.loads(row["reasons_json"]),

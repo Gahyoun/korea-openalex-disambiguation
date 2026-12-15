@@ -88,17 +88,33 @@ def name_signatures(raw: str | None) -> set:
     return out
 
 
+def _is_initials(token: str, all_caps: bool) -> bool:
+    """'G', 'G.' and, in a mixed-case name, 'GD' are initials; 'Ha' or 'Na' are syllables.
+    Korean given names are often two-letter syllables ('Ha Na Kim'), which a length test
+    would read as initials and match to 'Hyun Nam Kim'."""
+    letters = re.sub(r"[^A-Za-z]", "", token)
+    if len(letters) == 1:
+        return True
+    return not all_caps and 2 <= len(letters) <= 3 and letters.isupper()
+
+
 def name_matches(raw: str | None, published_signatures: set) -> bool:
     """Full-name match, or an initials-only name whose initials match (no initials-only match
-    for a written-out given name: 'Gilsu Hong' never matches 'Gil-Dong Hong')."""
+    for a written-out given name: 'Gilsu Hong' never matches 'Gil-Dong Hong', and neither does
+    'Ha Na Kim' match 'Hyun Nam Kim')."""
     mine = name_signatures(raw)
     if not mine or not published_signatures:
         return False
     if {s for s in mine if s[0] == "full"} & published_signatures:
         return True
     toks = [t for t in re.split(r"[\s,.]+", (raw or "").replace("-", " ")) if t]
-    initials_only = sum(len(re.sub(r"[^A-Za-z]", "", t)) <= 2 for t in toks) >= len(toks) - 1
-    return initials_only and bool({s for s in mine if s[0] == "init"} & published_signatures)
+    letters = "".join(re.sub(r"[^A-Za-z]", "", t) for t in toks)
+    all_caps = letters.isupper()
+    if sum(_is_initials(t, all_caps) for t in toks) < len(toks) - 1:
+        return False
+    # 'GD Hong' -> 'G D Hong', so its initials signature is 'gdhong', not 'ghong'
+    spelled = " ".join(" ".join(t) if _is_initials(t, all_caps) else t for t in toks)
+    return bool({s for s in name_signatures(spelled) if s[0] == "init"} & published_signatures)
 
 
 def allowed_fields(anchored_fields: Counter, subject_field="Physics and Astronomy", share=0.15, minimum=2) -> set:
@@ -108,19 +124,39 @@ def allowed_fields(anchored_fields: Counter, subject_field="Physics and Astronom
     return {subject_field} | {f for f, n in anchored_fields.items() if f and total and n / total >= share and n >= minimum}
 
 
+def authorship_department(authorship, year, history, lineage):
+    """Department-lineage evidence of an OpenAlex authorship (koad.department_history):
+    True when its raw affiliation names the researcher's department under the name it had that
+    year, False when it names an official department of another broad field of the same school,
+    else None."""
+    from .department_history import department_evidence, department_segments
+    if history is None or lineage is None:
+        return None
+    institutions = [i.get("display_name") for i in authorship.get("institutions") or [] if i.get("display_name")]
+    labels = [seg for raw in authorship.get("raw_affiliation_strings") or [] for seg in department_segments(raw)]
+    return department_evidence(history, lineage, institutions, labels, year)[0]
+
+
 def accept_candidate(work, authorship, career_segments, fields_ok, published_signatures,
-                     types=("article", "review", "letter", "editorial")) -> bool:
+                     types=("article", "review", "letter", "editorial"), history=None, lineage=None) -> bool:
     """A work found under an extra author ID is the researcher's when ALL hold:
     the authorship institution is a career institution and the year lies within that segment
     (+-1 year); the work's field is allowed; the author name matches the published works;
-    the type is a journal type. career_segments: [(institution name, start_year, end_year)]."""
+    the type is a journal type. career_segments: [(institution name, start_year, end_year)].
+
+    With the department lineage (history, lineage from koad.department_history), the raw
+    affiliation's department decides the field condition: the researcher's own department at
+    that time replaces it (interdisciplinary works of split profiles are merged), and another
+    broad field's department of the same school rejects the work (a namesake on campus)."""
     year = work.get("publication_year")
     inst = {norm_institution(i.get("display_name")) for i in authorship.get("institutions") or []}
     anchored = any(i == norm_institution(n) and year and s - 1 <= year <= (e or 9999) + 1
                    for i in inst for n, s, e in career_segments if s)
     field = ((work.get("primary_topic") or {}).get("field") or {}).get("display_name")
     raw = authorship.get("raw_author_name") or (authorship.get("author") or {}).get("display_name")
-    return bool(anchored and field in fields_ok and work.get("type") in types and name_matches(raw, published_signatures))
+    department = authorship_department(authorship, year, history, lineage)
+    subject_ok = department is True or (department is None and field in fields_ok)
+    return bool(anchored and subject_ok and work.get("type") in types and name_matches(raw, published_signatures))
 
 
 # --------------------------------------------------------------------------- rule 3: require_corroboration
@@ -179,8 +215,8 @@ WHEREABOUTS = {'doctoral', 'faculty'}
 def career_conflict(works, career, subject=None, inst_meta=None, min_anchors=MIN_ANCHORS):
     """A contradicting affirmation from the career: while the researcher is known to be at an
     institution (a doctoral or faculty segment), a published work whose authorship names only
-    OTHER universities or hospitals is a namesake's (e.g. a physicist's PhD years at one
-    university and a food-science paper from another university under the same name).
+    OTHER universities or hospitals is a namesake's (e.g. a doctoral period at one university and
+    an unrelated-field paper from another university under the same name).
     works: [{'id', 'year', 'institutions': [names], 'institution_ids': [I…], 'coauthors', 'subfield'}]
     career: [{'stage', 'institution', 'start_year', 'end_year'}] (public career segments)
     inst_meta: {I…: {'type', 'lineage': [I…]}} from OpenAlex institutions.

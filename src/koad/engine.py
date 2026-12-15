@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import __version__
+from .department_history import DepartmentHistory, build_lineage, department_evidence
 from .model import (
     Decision, Work, anonymized_token, centroid, cosine, semantic_families_for_work,
-    stable_json, tfidf_vectors,
+    stable_json, tfidf_vectors, token_scheme,
 )
 
 
@@ -78,30 +79,55 @@ def _subject_compatible(subject: str, field_name: str | None, config: dict[str, 
     return (field_name or "").casefold() in {value.casefold() for value in allowed}
 
 
+DEPARTMENT_PATTERNS = {
+    "physics": ("physics", "physical science", "물리"),
+    "mathematics": ("mathemat", "statistics", "수학", "통계"),
+    "chemistry": ("chem", "molecular science", "화학"),
+    "biology": (
+        "bio", "life science", "ecolog", "genetic", "microbiolog", "botan",
+        "zoolog", "agricultur", "medicine", "pharmacy", "생명", "생물", "의학",
+    ),
+}
+# Conflicts are whole words: a substring test reads "Lawrence Berkeley National Laboratory"
+# as a law school and "Key Laboratory of X (Ministry of Education)" as an education department.
+DEPARTMENT_CONFLICT_RE = re.compile(
+    r"\b(accounting|architecture|business|civil engineering|construction|economics|"
+    r"education|electrical engineering|law|mechanical engineering|nursing)\b"
+)
+DEPARTMENT_CONFLICT_KO = ("경영", "건설", "건축", "경제", "교육", "기계공", "법학", "토목")
+# Funders and government bodies named inside lab names, not departments.
+DEPARTMENT_NON_UNITS_RE = re.compile(r"ministry of education|교육부|교육과학기술부")
+
+
 def _department_compatible(subject: str, unit_labels: set[str]) -> bool | None:
-    labels = " ".join(unit_labels).casefold().strip()
+    labels = [label.casefold().strip() for label in unit_labels if label and label.strip()]
     if not labels:
         return None
-    patterns = {
-        "physics": ("physics", "physical science", "물리"),
-        "mathematics": ("mathemat", "statistics", "수학", "통계"),
-        "chemistry": ("chem", "molecular science", "화학"),
-        "biology": (
-            "bio", "life science", "ecolog", "genetic", "microbiolog", "botan",
-            "zoolog", "agricultur", "medicine", "pharmacy", "생명", "생물", "의학",
-        ),
-    }
-    if any(pattern in labels for pattern in patterns.get(subject, ())):
+    if any(pattern in label for label in labels for pattern in DEPARTMENT_PATTERNS.get(subject, ())):
         return True
-    explicit_conflicts = (
-        "accounting", "architecture", "business", "civil engineering",
-        "construction", "economics", "education", "electrical engineering",
-        "law", "mechanical engineering", "nursing", "경영", "건설", "건축",
-        "경제", "교육", "기계공", "법학", "토목",
-    )
-    if any(pattern in labels for pattern in explicit_conflicts):
-        return False
+    for label in labels:
+        label = DEPARTMENT_NON_UNITS_RE.sub(" ", label)
+        if DEPARTMENT_CONFLICT_RE.search(label) or any(p in label for p in DEPARTMENT_CONFLICT_KO):
+            return False
     return None
+
+
+def _work_department(subject: str, work: Work) -> bool | None:
+    """Department evidence of a work: the official lineage when it decides, else the labels."""
+    if work.department_lineage is not None:
+        return work.department_lineage
+    return _department_compatible(subject, work.unit_labels)
+
+
+def _field_conflict(subject: str, work: Work, config: dict[str, Any]) -> bool:
+    """The department contradicts the subject, or (no department) the field is not allowed, or
+    the title carries an obviously unrelated phrase."""
+    department = _work_department(subject, work)
+    return (
+        department is False
+        or (department is None and not _subject_compatible(subject, work.field_name, config))
+        or _obvious_title_conflict(work.title, config)
+    )
 
 
 def _obvious_title_conflict(title: str | None, config: dict[str, Any]) -> bool:
@@ -133,7 +159,7 @@ def choose_seeds(
         at_phd_institution = work.anchor_flags.get("phd_institution") or (
             phd_unit is not None and phd_unit in work.institutions
         )
-        department_match = _department_compatible(subject, work.unit_labels)
+        department_match = _work_department(subject, work)
         if at_phd_institution and (
             department_match is True
             or (department_match is None and _subject_compatible(subject, work.field_name, config))
@@ -165,7 +191,7 @@ def choose_seeds(
     for index, work in enumerate(works):
         if work.publication_year != debut_year or index in seeds:
             continue
-        department_match = _department_compatible(subject, work.unit_labels)
+        department_match = _work_department(subject, work)
         if (
             work.coauthors & seed_coauthors
             or (work.institutions & seed_institutions and department_match is not False)
@@ -177,10 +203,19 @@ def choose_seeds(
 
 def graph_reachable(
     works: list[Work], vectors: list[dict[str, float]], seeds: set[int],
-    subject: str, config: dict[str, Any]
+    subject: str, config: dict[str, Any], strict: bool = True,
 ) -> set[int]:
+    """Works reachable from the seeds.
+
+    strict: a single shared coauthor ID is not an edge from a subject-compatible work into a
+    subject-conflicting, topically far work. OpenAlex merges common-name coauthor IDs, so one
+    shared ID is how a namesake's cluster attaches to the researcher's (docs/RELEASE_RULES.md,
+    rule 1). Two shared coauthors, or a topic, institution or semantic edge, still connect.
+    """
     if not seeds:
         return set()
+    far = float(config["topic_similarity_far"])
+    conflicts = [_field_conflict(subject, work, config) for work in works]
     maximum = int(config["max_shared_entity_component"])
     coauthor_index = _index_sets(works, "coauthors", maximum)
     institution_index = _index_sets(works, "institutions", maximum)
@@ -214,11 +249,18 @@ def graph_reachable(
             neighbors.update(family_index.get(family_name, ()))
         for other in neighbors - reached:
             candidate = works[other]
-            shared_coauthor = bool(work.coauthors & candidate.coauthors)
+            similarity = cosine(vectors[current], vectors[other])
+            shared_coauthors = work.coauthors & candidate.coauthors
+            shared_coauthor = bool(shared_coauthors)
+            if (
+                strict and len(shared_coauthors) == 1 and similarity < far
+                and conflicts[other] and not conflicts[current]
+            ):
+                shared_coauthor = False
             shared_institution = bool(work.institutions & candidate.institutions)
             if shared_institution:
-                work_department = _department_compatible(subject, work.unit_labels)
-                candidate_department = _department_compatible(subject, candidate.unit_labels)
+                work_department = _work_department(subject, work)
+                candidate_department = _work_department(subject, candidate)
                 work_consistent = work_department is True or (
                     work_department is None and _subject_compatible(
                         subject, work.field_name, config
@@ -235,7 +277,6 @@ def graph_reachable(
                 if work.publication_year is not None and candidate.publication_year is not None
                 else 999
             )
-            similarity = cosine(vectors[current], vectors[other])
             topic_edge = (
                 work.topic_id is not None
                 and work.topic_id == candidate.topic_id
@@ -283,6 +324,10 @@ def classify_professor(
     )
     root_centroid = centroid(vectors[index] for index in seeds)
     reached = graph_reachable(works, vectors, seeds, professor["subject"], config)
+    # reachable only through a discounted single-coauthor link: neither a path nor isolation
+    weakly_reached = graph_reachable(
+        works, vectors, seeds, professor["subject"], config, strict=False
+    ) - reached
     core_coauthors = set().union(*(works[index].coauthors for index in seeds)) if seeds else set()
     root_families = set().union(*(
         semantic_families_for_work(works[index], config) for index in seeds
@@ -295,12 +340,14 @@ def classify_professor(
 
     for index, work in enumerate(works):
         is_seed = index in seeds
-        core_connected = bool(work.coauthors & core_coauthors) or is_seed
-        department_compatible = _department_compatible(professor["subject"], work.unit_labels)
+        core_shared = len(work.coauthors & core_coauthors)
+        core_connected = core_shared > 0 or is_seed
+        department_compatible = _work_department(professor["subject"], work)
+        # a lineage match names the researcher's own school (anchored on verified works)
         institution_raw_match = bool(work.institutions & known_institutions) or any(
             work.anchor_flags.get(key, False)
             for key in ("phd_institution", "current_institution", "faculty_chain")
-        )
+        ) or work.department_lineage is True
         institution_connected = institution_raw_match and (
             department_compatible is True
             or (
@@ -318,8 +365,18 @@ def classify_professor(
         topic_far = topic_similarity < float(config["topic_similarity_far"])
         path_connected = index in reached
         orcid_exact = bool(work.anchor_flags.get("orcid_exact"))
-        independent_positive = sum((core_connected, institution_connected, topic_connected, path_connected))
-        orcid_only = orcid_exact and independent_positive == 0
+        verified_seed = seed_source == "doctoral_institution"
+        strong_field_conflict = _field_conflict(professor["subject"], work, config)
+        # One shared coauthor ID into another field with a far topic is the signature of a
+        # merged common-name coauthor ID, not of collaboration: it may not keep the work, and
+        # being so close to the researcher it may not auto-drop it either (review).
+        core_discounted = (
+            not is_seed and core_shared == 1 and not institution_connected
+            and topic_far and strong_field_conflict
+        )
+        if core_discounted:
+            core_connected = False
+        weak_path = index in weakly_reached
         before_window = (
             doctoral_start is not None
             and work.publication_year is not None
@@ -334,13 +391,12 @@ def classify_professor(
         negative_signature = (
             not core_connected and not institution_connected and topic_far and not path_connected
         )
-        field_compatible = _subject_compatible(
-            professor["subject"], work.field_name, config
-        )
-        verified_seed = seed_source == "doctoral_institution"
-        strong_field_conflict = department_compatible is False or (
-            department_compatible is None and not field_compatible
-        ) or _obvious_title_conflict(work.title, config)
+        # the department under its official name of that year is evidence beyond the school
+        independent_positive = sum((
+            core_connected, institution_connected, topic_connected, path_connected,
+            work.department_lineage is True,
+        ))
+        orcid_only = orcid_exact and independent_positive == 0
         reasons: list[str] = []
         score = 0
         if is_seed:
@@ -353,6 +409,10 @@ def classify_professor(
             score += 3; reasons.append("career_institution_connected:+3")
         else:
             reasons.append("no_career_institution_connection:-3")
+        if work.department_lineage is True:
+            reasons.append("department_lineage_match:" + "|".join(work.department_lineage_names))
+        elif work.department_lineage is False:
+            reasons.append("department_lineage_conflict:" + "|".join(work.department_lineage_names))
         if department_compatible is False:
             score -= 4; reasons.append("department_conflict:-4")
         elif department_compatible is True:
@@ -369,6 +429,10 @@ def classify_professor(
             score += 3; reasons.append("verified_cluster_path:+3")
         else:
             reasons.append("no_verified_cluster_path:-3")
+        if core_discounted:
+            reasons.append("single_coauthor_cross_field_discounted")
+        if weak_path:
+            reasons.append("path_only_via_single_cross_field_coauthor")
         if orcid_exact:
             score += 1; reasons.append("orcid_exact_nonabsolute:+1")
         if orcid_only:
@@ -382,11 +446,16 @@ def classify_professor(
         elif before_debut_unlinked:
             score -= 10; reasons.append("before_verified_debut_without_path:-10")
 
-        if before_window or (before_debut_unlinked and verified_seed):
+        if before_window or (
+            before_debut_unlinked and verified_seed and not core_discounted and not weak_path
+        ):
             decision, confidence = "namesake_paper", "high"
         elif is_seed:
             decision, confidence = "true_paper", "high"
-        elif negative_signature and verified_seed and strong_field_conflict:
+        elif (
+            negative_signature and verified_seed and strong_field_conflict
+            and not core_discounted and not weak_path
+        ):
             decision, confidence = "namesake_paper", "high"
         elif path_connected and (core_connected or institution_connected):
             decision, confidence = "true_paper", "high"
@@ -433,6 +502,7 @@ def classify_professor(
             orcid_only=orcid_only,
             prior_decision=work.prior_decision,
             reasons=reasons,
+            department_lineage=work.department_lineage,
         ))
 
     counts = Counter((decision.decision, decision.confidence) for decision in decisions)
@@ -454,6 +524,84 @@ def classify_professor(
         "review_count": sum(d.recommended_action == "review" for d in decisions),
         "confidence_counts": {f"{key[0]}:{key[1]}": value for key, value in sorted(counts.items())},
     }
+    return decisions, summary
+
+
+LINEAGE_ANCHOR_WEIGHT = {"roster": 2, "seed": 2, "high_keep": 1}
+LINEAGE_MIN_SUPPORT = 2
+
+
+def lineage_observations(works: list[Work], decisions: list[Decision]) -> list[tuple[str, str, int, str, str]]:
+    """(institution, unit label, year, source, work_id) of works that pass 1 verified: the
+    doctoral seed or high-confidence true papers."""
+    by_id = {work.work_id: work for work in works}
+    observations = []
+    for decision in decisions:
+        if decision.is_seed:
+            source = "seed"
+        elif decision.decision == "true_paper" and decision.confidence == "high":
+            source = "high_keep"
+        else:
+            continue
+        work = by_id[decision.work_id]
+        for institution in sorted(work.institution_names):
+            for label in sorted(work.unit_labels):
+                observations.append((institution, label, work.publication_year, source, work.work_id))
+    return observations
+
+
+def classify_with_department_history(
+    professor: sqlite3.Row | dict[str, Any],
+    works: list[Work],
+    phd_unit: str | None,
+    career_units: set[str],
+    config: dict[str, Any],
+    history: DepartmentHistory | None,
+    roster_departments: Iterable[tuple[str, str, int]] = (),
+) -> tuple[list[Decision], dict[str, Any]]:
+    """Two passes. Pass 1 is the plain classification. Its verified works (and any roster
+    record) anchor the researcher's departments in the official lineage of Korean
+    universities; pass 2 reclassifies with each work's lineage evidence.
+
+    An anchor needs support weight >= 2: a roster record or the doctoral seed alone, or two
+    high-confidence works, so one stray paper cannot define the department."""
+    for work in works:
+        work.department_lineage, work.department_lineage_names = None, []
+    decisions, summary = classify_professor(professor, works, phd_unit, career_units, config)
+    if history is None or not works:
+        return decisions, summary
+    support: dict[tuple[str, str], int] = Counter()
+    sources: dict[tuple[str, str], set[str]] = defaultdict(set)
+    candidates = [(i, d, y, "roster", f"roster:{n}") for n, (i, d, y) in enumerate(roster_departments)]
+    candidates += lineage_observations(works, decisions)
+    for institution, label, year, source, origin in candidates:
+        single = build_lineage(history, [(institution, label, year)])
+        for anchor in single.anchors:
+            for name in anchor["departments"]:
+                key = (anchor["school"], name)
+                if origin not in sources[key]:
+                    sources[key].add(origin)
+                    support[key] += LINEAGE_ANCHOR_WEIGHT[source]
+    accepted = [
+        (institution, label, year) for institution, label, year, source, origin in candidates
+        if any(
+            support[(anchor["school"], name)] >= LINEAGE_MIN_SUPPORT
+            for anchor in build_lineage(history, [(institution, label, year)]).anchors
+            for name in anchor["departments"]
+        )
+    ]
+    lineage = build_lineage(history, accepted)
+    if lineage.is_empty():
+        summary["department_anchors"] = []
+        return decisions, summary
+    for work in works:
+        work.department_lineage, work.department_lineage_names = department_evidence(
+            history, lineage, work.institution_names, work.unit_labels, work.publication_year
+        )
+    decisions, summary = classify_professor(professor, works, phd_unit, career_units, config)
+    summary["department_anchors"] = sorted(
+        {(a["school"], name) for a in lineage.anchors for name in a["departments"]}
+    )
     return decisions, summary
 
 
@@ -495,6 +643,7 @@ class OutputWriter:
             semantic_families_json TEXT NOT NULL,semantic_bridge_connected INTEGER NOT NULL,
             graph_path_connected INTEGER NOT NULL,orcid_exact INTEGER NOT NULL,
             orcid_only INTEGER NOT NULL,prior_decision TEXT NOT NULL,reasons_json TEXT NOT NULL,
+            department_lineage INTEGER,
             PRIMARY KEY(professor_uid,work_id)
           );
           CREATE INDEX idx_decision_action ON work_decision(recommended_action,confidence);
@@ -528,7 +677,7 @@ class OutputWriter:
             if decision.recommended_action == "review":
                 self.streams["review"].write(line)
             self.database.execute(
-                """INSERT INTO work_decision VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO work_decision VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     decision.professor_uid, decision.professor_token, decision.work_id,
                     decision.publication_year, decision.publication_date, decision.title,
@@ -543,6 +692,7 @@ class OutputWriter:
                     int(decision.graph_path_connected),
                     int(decision.orcid_exact), int(decision.orcid_only), decision.prior_decision,
                     stable_json(decision.reasons),
+                    None if decision.department_lineage is None else int(decision.department_lineage),
                 ),
             )
 
@@ -552,6 +702,24 @@ class OutputWriter:
         self.database.close()
         for stream in self.streams.values():
             stream.close()
+
+
+def load_roster_departments(connection: sqlite3.Connection, professor_uid: str) -> list[tuple[str, str, int]]:
+    """Optional table professor_departments(professor_uid, institution_name, department, year):
+    official roster records of a researcher's department (e.g. 대학알리미 faculty lists)."""
+    exists = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='professor_departments'"
+    ).fetchone()
+    if not exists:
+        return []
+    return [
+        (row[0], row[1], row[2]) for row in connection.execute(
+            """SELECT institution_name,department,year FROM professor_departments
+               WHERE professor_uid=? AND institution_name IS NOT NULL AND department IS NOT NULL
+                 AND year IS NOT NULL ORDER BY year,institution_name,department""",
+            (professor_uid,),
+        )
+    ]
 
 
 def load_professor_evidence(
@@ -620,6 +788,7 @@ def run_classification(
     openalex_id: str | None = None,
     limit: int | None = None,
     with_works_only: bool = False,
+    department_history: Path | None = None,
 ) -> dict[str, Any]:
     if professor_uid and openalex_id:
         raise ValueError("Use only one of professor_uid and openalex_id")
@@ -627,6 +796,19 @@ def run_classification(
         normalize_openalex_author_id(openalex_id) if openalex_id else None
     )
     config = load_json(config_path)
+    history = None
+    history_manifest: dict[str, Any] | None = None
+    if department_history:
+        history = DepartmentHistory(department_history)
+        history.load_all_names()
+        manifest_path = Path(department_history) / "manifest.json"
+        source = load_json(manifest_path) if manifest_path.exists() else {}
+        history_manifest = {
+            "path": str(Path(department_history).resolve()),
+            "index_sha256_12": history.fingerprint,
+            "data_version": source.get("data_version"),
+            "coverage_years": (source.get("source") or {}).get("coverage_years"),
+        }
     generated_at = datetime.now(timezone.utc).isoformat()
     manifest = {
         "library_version": __version__, "schema_version": config["schema_version"],
@@ -637,6 +819,8 @@ def run_classification(
             "openalex_id": normalized_openalex_id,
         },
         "privacy": "Outputs are private; Git ignores outputs/. External adjudicators receive anonymized evidence only.",
+        "professor_token_scheme": token_scheme(),
+        "department_history": history_manifest,
     }
     writer = OutputWriter(output_dir, manifest)
     totals: Counter[str] = Counter()
@@ -668,9 +852,11 @@ def run_classification(
             works, phd_unit, career_units = load_professor_evidence(
                 connection, professor["professor_uid"]
             )
-            decisions, summary = classify_professor(
-                professor, works, phd_unit, career_units, config
+            decisions, summary = classify_with_department_history(
+                professor, works, phd_unit, career_units, config, history,
+                load_roster_departments(connection, professor["professor_uid"]) if history else (),
             )
+            totals["department_anchored"] += bool(summary.get("department_anchors"))
             writer.write(decisions, summary)
             totals["professors"] += 1
             totals["works"] += len(decisions)

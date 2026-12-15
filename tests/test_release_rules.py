@@ -1,3 +1,4 @@
+"""Release-rule tests. Every researcher, career, name and coauthor ID here is fictional."""
 import unittest
 from collections import Counter
 
@@ -27,9 +28,9 @@ class CareerConsistencyTests(unittest.TestCase):
             work("W3", ["Institute for Advanced Theoretical Study"], ["A-c4", "A-c5"]),
             work("W4", ["Saebyeok National University (Main Campus)"], ["A-c6", "A-c7"],
                  "Molecular Biology", "Biochemistry, Genetics and Molecular Biology", "Life Sciences"),
-            work("W5", ["Westbrook University"], ["A-c4"]),                  # visit, home domain
+            work("W5", ["Westbrook University"], ["A-c4"]),                    # visit, home domain
             work("W6", [], ["A-food1", "A-food2"], **FOOD),                     # nobody shared, new subfield
-            work("W7", ["Haneul National University"], ["A-c7", "A-food3"], **FOOD),   # one shared (common name)
+            work("W7", ["Dasol National University"], ["A-c7", "A-food3"], **FOOD),   # one shared (common name)
             work("W8", [], ["A-food4"], "Molecular Biology", "Biochemistry, Genetics and Molecular Biology", "Life Sciences"),
             work("W9", [], [], **FOOD),                                         # solo: protected
         ]
@@ -54,39 +55,52 @@ class CandidateTests(unittest.TestCase):
         sigs = name_signatures("Gil-Dong Hong")
         self.assertTrue(name_matches("Gil‐Dong Hong".replace("‐", "-"), sigs))
         self.assertTrue(name_matches("G.-D. Hong", sigs))
+        self.assertTrue(name_matches("GD Hong", sigs))
+        self.assertTrue(name_matches("Hong, G. D.", sigs))
         self.assertFalse(name_matches("Gilsu Hong", sigs))
-        self.assertFalse(name_matches("Lee", sigs))
+        self.assertFalse(name_matches("Hong", sigs))
+
+    def test_two_letter_syllables_are_not_initials(self):
+        sigs = name_signatures("Hyun Nam Kim")
+        self.assertFalse(name_matches("Ha Na Kim", sigs))     # same initials, another person
+        self.assertFalse(name_matches("HA NA KIM", sigs))     # all caps: only single letters are initials
+        self.assertTrue(name_matches("H. N. Kim", sigs))
+        self.assertTrue(name_matches("HN Kim", sigs))
+        self.assertTrue(name_matches("Ha Na Kim", name_signatures("Ha-Na Kim")))
 
     def test_allowed_fields(self):
         self.assertEqual(allowed_fields(Counter({"Physics and Astronomy": 20, "Materials Science": 8, "Medicine": 1})),
                          {"Physics and Astronomy", "Materials Science"})
 
     def test_accept_candidate(self):
-        segs = [("Dasol University", 2018, 2020), ("Gaon National University", 2025, 2026)]
+        segs = [("Hanbit University", 2018, 2020), ("Dasol National University", 2025, 2026)]
         sigs = name_signatures("Gil Dong Hong")
         ok = {"Physics and Astronomy"}
         w = {"publication_year": 2021, "type": "article", "primary_topic": {"field": {"display_name": "Physics and Astronomy"}}}
-        a = {"raw_author_name": "Gil Dong Hong", "institutions": [{"display_name": "Dasol University"}]}
+        a = {"raw_author_name": "Gil Dong Hong", "institutions": [{"display_name": "Hanbit University"}]}
         self.assertTrue(accept_candidate(w, a, segs, ok, sigs))                    # within segment + 1 year
         self.assertFalse(accept_candidate({**w, "publication_year": 2023}, a, segs, ok, sigs))
         self.assertFalse(accept_candidate(w, {**a, "raw_author_name": "Gil Su Hong"}, segs, ok, sigs))
         self.assertFalse(accept_candidate({**w, "primary_topic": {"field": {"display_name": "Medicine"}}}, a, segs, ok, sigs))
 
 
+CAREER_SEGMENTS = [("Hanbit University", 2011, 2016), ("Northfield Institute for Evolutionary Biology", 2017, 2021),
+                   ("Dasol University", 2022, 2026)]
+
+
 class CorroborationTests(unittest.TestCase):
     """A researcher's ID also held a namesake's papers, one sharing a coauthor ID."""
 
     def test_identity_and_subject_both_required(self):
-        segs = [("Hanbit University", 2011, 2016), ("Northfield Institute for Evolutionary Biology", 2017, 2021),
-                ("Dasol University", 2022, 2026)]
+        segs = CAREER_SEGMENTS
         sp = dict(subfield="Statistical and Nonlinear Physics", domain="Physical Sciences")
         food = dict(subfield="Food Science", domain="Life Sciences")
         works = [
             dict(id="W1", year=2014, institutions=["Hanbit University"], coauthors=["A-c1"], **sp),
-            dict(id="W2", year=2019, institutions=["Northfield Institute for Evolutionary Biology"], coauthors=["A-c9"],
+            dict(id="W2", year=2019, institutions=["Northfield Institute for Evolutionary Biology"], coauthors=["A-c2"],
                  subfield="Genetics", domain="Life Sciences"),
             dict(id="W3", year=2024, institutions=["Dasol University"], coauthors=["A-c1"], **sp),
-            dict(id="W4", year=2020, institutions=[], coauthors=["A-c9"], subfield="Genetics", domain="Life Sciences"),
+            dict(id="W4", year=2020, institutions=[], coauthors=["A-c2"], subfield="Genetics", domain="Life Sciences"),
             dict(id="W5", year=2013, institutions=[], coauthors=[], **food),
             dict(id="W6", year=2015, institutions=[], coauthors=["A-c1"], **food),
             dict(id="W7", year=2016, institutions=[], coauthors=[], subfield="Pollution", domain="Physical Sciences"),
@@ -102,33 +116,35 @@ class CareerConflictTests(unittest.TestCase):
 
     def test_conflict(self):
         from koad.release_rules import career_conflict
-        career = [dict(stage='doctoral', institution='Hanbit University', start_year=2011, end_year=2016, is_estimated=True),
-                  dict(stage='postdoc', institution='Northfield Institute for Evolutionary Biology', start_year=2017, end_year=2021),
-                  dict(stage='faculty', institution='Dasol University', start_year=2022, end_year=2026)]
+        (phd, _, _), (postdoc, _, _), (faculty, _, _) = CAREER_SEGMENTS
+        career = [dict(stage='doctoral', institution=phd, start_year=2011, end_year=2016, is_estimated=True),
+                  dict(stage='postdoc', institution=postdoc, start_year=2017, end_year=2021),
+                  dict(stage='faculty', institution=faculty, start_year=2022, end_year=2026)]
         meta = {'I-phd': {'type': 'education', 'lineage': ['I-phd']}, 'I-fac': {'type': 'education', 'lineage': ['I-fac']},
                 'I-u1': {'type': 'education', 'lineage': ['I-u1']}, 'I-u2': {'type': 'education', 'lineage': ['I-u2']},
                 'I-ifs': {'type': 'facility', 'lineage': ['I-ifs']}, 'I-phdmed': {'type': 'healthcare', 'lineage': ['I-phdmed', 'I-phd']},
                 'I-hosp': {'type': 'healthcare', 'lineage': ['I-hosp']}}
         sp = 'Statistical and Nonlinear Physics'
+        other = 'Gaon National University'
 
         def w(i, y, inst, iid, co=(), sub=sp):
             return dict(id=i, year=y, institutions=[inst], institution_ids=[iid], coauthors=list(co), subfield=sub)
-        works = [w('A1', 2013, 'Hanbit University', 'I-phd', ['A-c1', 'A-c8']),
-                 w('A2', 2014, 'Hanbit University', 'I-phd', ['A-c1']),
-                 w('A3', 2023, 'Dasol University', 'I-fac', ['A-c1', 'A-c6']),
-                 w('N1', 2015, 'Haneul National University', 'I-u1', [], 'Food Science'),   # PhD years, other university
-                 w('K10', 2014, 'Gaon National University', 'I-u2', ['A-x']),                # PhD years, same subfield
-                 w('N2', 2024, 'Gaon National University', 'I-u2', ['A-x']),                 # faculty years, no shared coauthor
-                 w('N3', 2014, 'Example General Hospital', 'I-hosp', ['A-c1'], 'Oncology'),           # one shared, other subfield
-                 w('K1', 2014, 'Institute for Fundamental Science', 'I-ifs'),                          # co-located institute
-                 w('K2', 2014, 'Hanbit University School of Medicine', 'I-phdmed'),      # same lineage
-                 w('K3', 2016, 'Gaon National University', 'I-u2'),                           # boundary year (PhD end)
-                 w('K7', 2012, 'Gaon National University', 'I-u2'),                           # 2nd year of the PhD
-                 w('K8', 2023, 'Gaon National University', 'I-u2'),                           # 2nd faculty year (publication lag)
-                 w('K9', 2025, 'Gaon National University', 'I-u2'),                           # year before a faculty move
-                 w('K4', 2014, 'Gaon National University', 'I-u2', ['A-c1', 'A-c8']),      # two shared coauthors
-                 w('K5', 2019, 'Gaon National University', 'I-u2'),                           # postdoc years: not whereabouts
-                 w('K6', 2014, 'Gaon National University', 'I-u2', ['A-c1'])]               # one shared, same subfield
+        works = [w('A1', 2013, phd, 'I-phd', ['A-c1', 'A-c2']),
+                 w('A2', 2014, phd, 'I-phd', ['A-c1']),
+                 w('A3', 2023, faculty, 'I-fac', ['A-c1', 'A-c3']),
+                 w('N1', 2015, 'Saebyeok National University', 'I-u1', [], 'Food Science'),   # PhD years, other university
+                 w('K10', 2014, other, 'I-u2', ['A-x']),                # PhD years, same subfield
+                 w('N2', 2024, other, 'I-u2', ['A-x']),                 # faculty years, no shared coauthor
+                 w('N3', 2014, 'Example General Hospital', 'I-hosp', ['A-c1'], 'Oncology'),   # one shared, other subfield
+                 w('K1', 2014, 'Institute for Fundamental Science', 'I-ifs'),           # co-located institute
+                 w('K2', 2014, 'Hanbit University School of Medicine', 'I-phdmed'),     # same lineage
+                 w('K3', 2016, other, 'I-u2'),                           # boundary year (PhD end)
+                 w('K7', 2012, other, 'I-u2'),                           # 2nd year of the PhD
+                 w('K8', 2023, other, 'I-u2'),                           # 2nd faculty year (publication lag)
+                 w('K9', 2025, other, 'I-u2'),                           # year before a faculty move
+                 w('K4', 2014, other, 'I-u2', ['A-c1', 'A-c2']),         # two shared coauthors
+                 w('K5', 2019, other, 'I-u2'),                           # postdoc years: not whereabouts
+                 w('K6', 2014, other, 'I-u2', ['A-c1'])]                 # one shared, same subfield
         self.assertEqual(career_conflict(works, career, 'physics', meta),
                          {'N1': 'career_conflict', 'N2': 'career_conflict', 'N3': 'career_conflict'})
 
